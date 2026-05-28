@@ -63,7 +63,7 @@ export default function Controls({ settings, onChange }) {
         label="Margins"
         value={settings.margins}
         display={`${settings.margins}px`}
-        min={8} max={48} step={4}
+        min={6} max={48} step={2}
         onChange={v => set('margins', v)}
       />
     </div>

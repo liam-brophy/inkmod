@@ -36,5 +36,5 @@ export const DEFAULT_SETTINGS = {
   fontSize: 16,
   lineHeight: 1.5,
   paragraphSpacing: 0.5,
-  margins: 24,
+  margins: 12,
 }

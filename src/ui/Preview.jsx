@@ -6,11 +6,31 @@ const DEVICES = {
   X3: { width: 528, height: 792 },
 }
 
-// 6px side bezel, 10px top/bottom bezel per spec
 const BEZEL_X = 6
 const BEZEL_Y = 10
 
-function buildPreviewHTML(rawHtml, settings, width, height) {
+// Read dc:language (or xml:lang/lang fallback) from the OPF without touching ingest.js
+function getBookLang(book) {
+  try {
+    const bytes = book.files[book.opfPath]
+    if (!bytes) return 'en'
+    const xml = new TextDecoder('utf-8').decode(bytes)
+    const doc = new DOMParser().parseFromString(xml, 'application/xml')
+    const langEl =
+      doc.getElementsByTagNameNS('http://purl.org/dc/elements/1.1/', 'language')[0] ??
+      doc.querySelector('dc\\:language, language')
+    const lang =
+      langEl?.textContent?.trim() ||
+      doc.documentElement.getAttribute('xml:lang') ||
+      doc.documentElement.getAttribute('lang') ||
+      'en'
+    return lang.split('-')[0]
+  } catch {
+    return 'en'
+  }
+}
+
+function buildPreviewHTML(rawHtml, settings, width, height, lang) {
   const font = FONTS[settings.fontFamily]
   if (!font) return rawHtml
 
@@ -27,37 +47,42 @@ function buildPreviewHTML(rawHtml, settings, width, height) {
   box-sizing: border-box !important;
 }
 
-html {
+html, body {
   width: ${width}px !important;
   height: ${height}px !important;
   overflow: hidden !important;
   margin: 0 !important;
   padding: 0 !important;
+  background: #f0ece4 !important;
 }
 
 body {
-  width: ${width}px !important;
-  height: ${height}px !important;
-  overflow: hidden !important;
-  margin: 0 !important;
-  padding: ${settings.margins}px !important;
-  background: #f0ece4 !important;
   font-family: ${font.stack} !important;
   font-size: ${settings.fontSize}px !important;
   line-height: ${settings.lineHeight} !important;
   color: #1a1a18 !important;
 }
 
-p, li, blockquote {
+p, li, blockquote, h1, h2, h3, h4, h5, h6 {
   font-family: ${font.stack} !important;
+  padding-left: ${settings.margins}px !important;
+  padding-right: ${settings.margins}px !important;
+}
+
+p, li, blockquote {
   font-size: ${settings.fontSize}px !important;
   line-height: ${settings.lineHeight} !important;
   margin-bottom: ${settings.paragraphSpacing}em !important;
   margin-top: 0 !important;
 }
 
+p {
+  text-align: justify !important;
+  hyphens: auto !important;
+  -webkit-hyphens: auto !important;
+}
+
 h1, h2, h3, h4, h5, h6 {
-  font-family: ${font.stack} !important;
   color: #1a1a18 !important;
 }
 
@@ -78,12 +103,20 @@ img {
   const styleBlock = `<style>${css}</style>`
   let html = rawHtml
 
+  // Replace or add lang attribute on the html element — required for browser hyphenation
+  if (/<html[^>]*>/i.test(html)) {
+    html = html.replace(/<html([^>]*)>/i, (_, attrs) => {
+      const cleaned = attrs.replace(/\s*(xml:)?lang=["'][^"']*["']/gi, '')
+      return `<html${cleaned} lang="${lang}">`
+    })
+  }
+
   if (html.includes('</head>')) {
     html = html.replace('</head>', `${styleBlock}\n</head>`)
-  } else if (html.match(/<body[^>]*>/)) {
-    html = html.replace(/(<body[^>]*>)/, `${styleBlock}\n$1`)
+  } else if (/<body[^>]*>/i.test(html)) {
+    html = html.replace(/(<body[^>]*>)/i, `${styleBlock}\n$1`)
   } else {
-    html = `<html><head>${styleBlock}</head><body>${html}</body></html>`
+    html = `<html lang="${lang}"><head>${styleBlock}</head><body>${html}</body></html>`
   }
 
   return html
@@ -98,24 +131,34 @@ export default function Preview({ book, currentChapter, onChapterChange, setting
   const containerRef = useRef(null)
   const iframeRef = useRef(null)
   const blobUrlRef = useRef(null)
-  // Refs for stable event handler closures
   const pageRef = useRef(0)
   const totalPagesRef = useRef(1)
+  const langRef = useRef('en')
+  // Device dimensions in refs so stable callbacks always have current values
+  const widthRef = useRef(480)
+  const heightRef = useRef(800)
 
   pageRef.current = page
   totalPagesRef.current = totalPages
 
   const { width, height } = DEVICES[device]
+  widthRef.current = width
+  heightRef.current = height
+
   const bezelW = width + BEZEL_X * 2
   const bezelH = height + BEZEL_Y * 2
 
-  // Dynamic scale: fit the device+bezel inside the available container
+  // Extract lang once when book changes
+  useEffect(() => {
+    if (book) langRef.current = getBookLang(book)
+  }, [book])
+
+  // Dynamic scale: fit device+bezel into available container area
   useEffect(() => {
     const el = containerRef.current
     if (!el) return
 
     const compute = () => {
-      // Reserve space for status bar (~32px) and page nav (~48px) and padding (48px)
       const availW = el.clientWidth - 48
       const availH = el.clientHeight - 128
       const s = Math.min(availW / bezelW, availH / bezelH, 1)
@@ -128,7 +171,7 @@ export default function Preview({ book, currentChapter, onChapterChange, setting
     return () => ro.disconnect()
   }, [bezelW, bezelH])
 
-  // Build iframe HTML whenever book, chapter, settings, or device changes
+  // Build and load iframe HTML on chapter, settings, or device change
   useEffect(() => {
     if (!book || !iframeRef.current) return
 
@@ -139,7 +182,7 @@ export default function Preview({ book, currentChapter, onChapterChange, setting
     if (!bytes) return
 
     const rawHtml = new TextDecoder('utf-8').decode(bytes)
-    const previewHtml = buildPreviewHTML(rawHtml, settings, width, height)
+    const previewHtml = buildPreviewHTML(rawHtml, settings, width, height, langRef.current)
 
     if (blobUrlRef.current) URL.revokeObjectURL(blobUrlRef.current)
 
@@ -156,24 +199,20 @@ export default function Preview({ book, currentChapter, onChapterChange, setting
     }
   }, [book, currentChapter, settings, width, height])
 
-  // After iframe loads: wrap content in a pager div and set up CSS columns
+  // After iframe loads: wrap content in #inkmod-pager and configure CSS columns
   const handleIframeLoad = useCallback(() => {
     const iframe = iframeRef.current
     if (!iframe?.contentDocument?.body) return
 
     const doc = iframe.contentDocument
     const body = doc.body
+    const w = widthRef.current
+    const h = heightRef.current
 
-    // Read actual content dimensions from computed styles
-    const cs = iframe.contentWindow.getComputedStyle(body)
-    const pl = parseFloat(cs.paddingLeft)
-    const pr = parseFloat(cs.paddingRight)
-    const pt = parseFloat(cs.paddingTop)
-    const pb = parseFloat(cs.paddingBottom)
-    const cw = body.clientWidth - pl - pr
-    const ch = body.clientHeight - pt - pb
+    // Belt-and-suspenders lang application for hyphenation
+    doc.documentElement.setAttribute('lang', langRef.current)
 
-    // Wrap body content in a single pager element
+    // Wrap all body content in a single pager element
     let pager = doc.getElementById('inkmod-pager')
     if (!pager) {
       pager = doc.createElement('div')
@@ -182,42 +221,42 @@ export default function Preview({ book, currentChapter, onChapterChange, setting
       body.appendChild(pager)
     }
 
+    // Fix 1: enforce exact device-width columns so clip boundary aligns with viewport.
+    // Body has padding:0 so pager starts at x=0, column-width matches the container,
+    // and body overflow:hidden clips cleanly at the device edge.
     Object.assign(pager.style, {
-      height: `${ch}px`,
-      columnWidth: `${cw}px`,
-      columnGap: '0',
+      width: `${w}px`,
+      height: `${h}px`,
+      columnWidth: `${w}px`,
+      columnGap: '0px',
       columnFill: 'auto',
       transform: 'translateX(0)',
     })
 
     const measure = () => {
-      const total = Math.max(1, Math.ceil(pager.scrollWidth / cw))
+      const total = Math.max(1, Math.ceil(pager.scrollWidth / w))
       setTotalPages(total)
       totalPagesRef.current = total
     }
 
     measure()
-    // Refine after fonts finish loading (Google Fonts may shift layout)
+    // Refine after Google Fonts settle — font metrics affect line breaks and page count
     doc.fonts?.ready?.then(measure)
 
     setPage(0)
     pageRef.current = 0
   }, [])
 
-  // Translate pager to show a specific page (no iframe reload)
+  // Translate pager by exact device-width multiples — no re-render
   const goToPage = useCallback((target) => {
     const iframe = iframeRef.current
-    if (!iframe?.contentDocument?.body) return
+    if (!iframe?.contentDocument) return
 
     const pager = iframe.contentDocument.getElementById('inkmod-pager')
     if (!pager) return
 
-    const cs = iframe.contentWindow.getComputedStyle(iframe.contentDocument.body)
-    const cw = iframe.contentDocument.body.clientWidth
-      - parseFloat(cs.paddingLeft)
-      - parseFloat(cs.paddingRight)
-
-    pager.style.transform = `translateX(-${target * cw}px)`
+    const w = widthRef.current
+    pager.style.transform = `translateX(calc(-${w}px * ${target}))`
     setPage(target)
     pageRef.current = target
   }, [])
@@ -241,7 +280,7 @@ export default function Preview({ book, currentChapter, onChapterChange, setting
     }
   }, [currentChapter, onChapterChange, goToPage])
 
-  // Keyboard navigation — skip when a form control is focused
+  // Keyboard navigation — skip when a form control has focus
   useEffect(() => {
     const onKey = e => {
       const tag = document.activeElement?.tagName
@@ -275,7 +314,7 @@ export default function Preview({ book, currentChapter, onChapterChange, setting
       </div>
 
       <div className="preview-main">
-        {/* Ghost element sized to the scaled device so flexbox centers correctly */}
+        {/* Ghost element at scaled dimensions so flexbox centers correctly */}
         <div style={{ width: bezelW * scale, height: bezelH * scale, position: 'relative', flexShrink: 0 }}>
           <div
             className="device-bezel"
