@@ -1,12 +1,10 @@
 import { useState, useCallback } from 'react'
 import { ingestEpub } from './epub/ingest'
-import { getChapterContent } from './epub/spine'
 import { injectStyles } from './epub/inject'
 import { exportEpub } from './epub/export'
 import { DEFAULT_SETTINGS } from './fonts'
 import Controls from './ui/Controls'
 import Preview from './ui/Preview'
-import ChapterNav from './ui/ChapterNav'
 import ExportPanel from './ui/ExportPanel'
 import FontLoader from './ui/FontLoader'
 import './App.css'
@@ -79,8 +77,6 @@ export default function App() {
     return <DropZone onFile={handleFile} loading={loading} error={error} />
   }
 
-  const chapter = getChapterContent(book, currentChapter)
-
   return (
     <div className="app">
       <FontLoader fontFamily={settings.fontFamily} />
@@ -108,12 +104,12 @@ export default function App() {
       </aside>
 
       <main className="preview-area">
-        <ChapterNav
+        <Preview
           book={book}
           currentChapter={currentChapter}
           onChapterChange={setCurrentChapter}
+          settings={settings}
         />
-        <Preview chapter={chapter} settings={settings} />
       </main>
     </div>
   )
